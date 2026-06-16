@@ -1,0 +1,422 @@
+
+<style>
+  body { margin: 0; }
+  #scene { width: 100%; display: flex; flex-direction: column; align-items: center; padding: 1.5rem 0; }
+  #canvas-wrap { position: relative; width: 680px; height: 420px; }
+  canvas { position: absolute; top: 0; left: 0; }
+  #controls { display: flex; gap: 12px; margin-top: 1rem; align-items: center; }
+  #info-box { margin-top: 1rem; background: var(--color-background-secondary); border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-lg); padding: 0.75rem 1.25rem; max-width: 640px; width: 100%; font-size: 13px; color: var(--color-text-secondary); min-height: 44px; }
+  .step-label { font-size: 13px; color: var(--color-text-secondary); }
+  #progress-bar { width: 220px; height: 4px; background: var(--color-border-tertiary); border-radius: 2px; overflow: hidden; }
+  #progress-fill { height: 100%; width: 0%; background: #378ADD; border-radius: 2px; transition: width 0.1s linear; }
+  h2.sr-only { position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0); }
+</style>
+<div id="scene">
+  <h2 class="sr-only">Interactive animation of Sacituzumab Govitecan binding to a tumor cell expressing Trop-2 receptors.</h2>
+  <div id="canvas-wrap">
+    <canvas id="bg-canvas" width="680" height="420"></canvas>
+    <canvas id="anim-canvas" width="680" height="420"></canvas>
+  </div>
+  <div id="controls">
+    <button id="play-btn" onclick="togglePlay()">▶ Play animation</button>
+    <button onclick="resetAnim()" style="font-size:13px;">↺ Reset</button>
+    <div id="progress-bar"><div id="progress-fill"></div></div>
+    <span class="step-label" id="step-label">Ready</span>
+  </div>
+  <div id="info-box" id="info-box">Press <strong>Play</strong> to watch Sacituzumab Govitecan approach and bind to Trop-2 receptors on the tumor cell surface.</div>
+</div>
+
+<script>
+const bgC = document.getElementById('bg-canvas');
+const aC = document.getElementById('anim-canvas');
+const bgCtx = bgC.getContext('2d');
+const ctx = aC.getContext('2d');
+
+const W = 680, H = 420;
+const TUMOR_Y = 310;
+const TUMOR_CX = 340;
+const TUMOR_R = 200;
+
+// Colors
+const C = {
+  tumorFill: '#1D9E75',
+  tumorStroke: '#0F6E56',
+  membrane: '#085041',
+  receptor: '#FAC775',
+  receptorBorder: '#BA7517',
+  abBody: '#7F77DD',
+  abLight: '#AFA9EC',
+  abDark: '#3C3489',
+  payload: '#E24B4A',
+  linker: '#888780',
+  bg: '#E1F5EE',
+  nucleus: '#0F6E56',
+  label: '#085041',
+  release: '#E24B4A',
+  releaseGlow: '#F09595',
+};
+
+// Trop-2 receptor positions on membrane
+const receptorAngles = [-0.55, -0.28, 0, 0.28, 0.55, 0.82];
+const receptors = receptorAngles.map(a => {
+  const x = TUMOR_CX + TUMOR_R * Math.sin(a);
+  const y = TUMOR_Y - TUMOR_R * Math.cos(a) + TUMOR_R;
+  const nx = Math.sin(a);
+  const ny = -Math.cos(a);
+  return { x, y, nx, ny, bound: false, a };
+});
+
+// Draw static background
+function drawBackground() {
+  bgCtx.clearRect(0, 0, W, H);
+
+  // Soft bg
+  bgCtx.fillStyle = '#F5FEFA';
+  bgCtx.fillRect(0, 0, W, H);
+
+  // "Bloodstream" area label
+  bgCtx.font = '12px sans-serif';
+  bgCtx.fillStyle = '#9FE1CB';
+  bgCtx.fillText('Bloodstream / interstitial fluid', 24, 28);
+
+  // Tumor cell body
+  bgCtx.save();
+  bgCtx.beginPath();
+  bgCtx.arc(TUMOR_CX, TUMOR_Y + TUMOR_R, TUMOR_R, Math.PI, 2 * Math.PI);
+  bgCtx.closePath();
+  bgCtx.fillStyle = C.tumorFill;
+  bgCtx.globalAlpha = 0.18;
+  bgCtx.fill();
+  bgCtx.globalAlpha = 1;
+
+  // Membrane border arc
+  bgCtx.beginPath();
+  bgCtx.arc(TUMOR_CX, TUMOR_Y + TUMOR_R, TUMOR_R, Math.PI, 2 * Math.PI);
+  bgCtx.strokeStyle = C.tumorStroke;
+  bgCtx.lineWidth = 3.5;
+  bgCtx.stroke();
+  bgCtx.restore();
+
+  // Membrane inner sheen
+  bgCtx.save();
+  bgCtx.beginPath();
+  bgCtx.arc(TUMOR_CX, TUMOR_Y + TUMOR_R, TUMOR_R - 7, Math.PI, 2 * Math.PI);
+  bgCtx.strokeStyle = '#5DCAA5';
+  bgCtx.lineWidth = 1;
+  bgCtx.globalAlpha = 0.35;
+  bgCtx.stroke();
+  bgCtx.restore();
+
+  // Nucleus
+  bgCtx.save();
+  bgCtx.beginPath();
+  bgCtx.ellipse(TUMOR_CX, TUMOR_Y + TUMOR_R * 1.3, 62, 44, 0, 0, Math.PI * 2);
+  bgCtx.fillStyle = C.nucleus;
+  bgCtx.globalAlpha = 0.22;
+  bgCtx.fill();
+  bgCtx.globalAlpha = 0.6;
+  bgCtx.strokeStyle = C.nucleus;
+  bgCtx.lineWidth = 1.2;
+  bgCtx.stroke();
+  bgCtx.restore();
+  bgCtx.font = '11px sans-serif';
+  bgCtx.fillStyle = C.nucleus;
+  bgCtx.globalAlpha = 0.7;
+  bgCtx.fillText('nucleus', TUMOR_CX - 22, TUMOR_Y + TUMOR_R * 1.3 + 4);
+  bgCtx.globalAlpha = 1;
+
+  // Labels
+  bgCtx.font = '500 14px sans-serif';
+  bgCtx.fillStyle = C.label;
+  bgCtx.fillText('Tumor cell (Trop-2 overexpressing)', TUMOR_CX - 130, H - 12);
+
+  // Receptor legend
+  bgCtx.fillStyle = C.receptorBorder;
+  bgCtx.beginPath();
+  bgCtx.rect(24, H - 58, 12, 22);
+  bgCtx.fill();
+  bgCtx.fillStyle = C.receptor;
+  bgCtx.beginPath();
+  bgCtx.rect(27, H - 66, 6, 10);
+  bgCtx.fill();
+  bgCtx.font = '12px sans-serif';
+  bgCtx.fillStyle = '#444';
+  bgCtx.fillText('Trop-2 receptor', 42, H - 44);
+
+  // AB legend
+  bgCtx.fillStyle = C.abBody;
+  bgCtx.beginPath();
+  bgCtx.rect(24, H - 32, 12, 10);
+  bgCtx.fill();
+  bgCtx.font = '12px sans-serif';
+  bgCtx.fillStyle = '#444';
+  bgCtx.fillText('Sacituzumab Govitecan', 42, H - 22);
+}
+
+// Draw Trop-2 receptor at position
+function drawReceptor(ctx2, r, bound, t) {
+  ctx2.save();
+  ctx2.translate(r.x, r.y);
+  // Stem
+  ctx2.fillStyle = C.receptorBorder;
+  ctx2.fillRect(-6, 0, 12, 22);
+  // Head
+  ctx2.fillStyle = bound ? '#EF9F27' : C.receptor;
+  ctx2.beginPath();
+  ctx2.roundRect(-9, -10, 18, 12, 4);
+  ctx2.fill();
+  ctx2.strokeStyle = C.receptorBorder;
+  ctx2.lineWidth = 1.2;
+  ctx2.stroke();
+  if (!bound) {
+    ctx2.font = '9px sans-serif';
+    ctx2.fillStyle = C.receptorBorder;
+    ctx2.fillText('Trop-2', -13, -14);
+  }
+  ctx2.restore();
+}
+
+// Y-shaped antibody draw
+function drawAntibody(ctx2, cx, cy, angle, alpha, highlightFab) {
+  ctx2.save();
+  ctx2.globalAlpha = alpha;
+  ctx2.translate(cx, cy);
+  ctx2.rotate(angle);
+
+  // Fc (stem)
+  ctx2.fillStyle = C.abBody;
+  ctx2.beginPath();
+  ctx2.roundRect(-10, 0, 20, 34, 6);
+  ctx2.fill();
+
+  // Hinge
+  ctx2.fillStyle = C.abDark;
+  ctx2.beginPath();
+  ctx2.roundRect(-12, -8, 24, 12, 4);
+  ctx2.fill();
+
+  // Left Fab
+  ctx2.save();
+  ctx2.translate(-14, -8);
+  ctx2.rotate(-0.42);
+  ctx2.fillStyle = highlightFab ? '#9FE1CB' : C.abLight;
+  ctx2.strokeStyle = highlightFab ? '#0F6E56' : C.abDark;
+  ctx2.lineWidth = 1.2;
+  ctx2.beginPath();
+  ctx2.roundRect(-8, -30, 16, 30, 5);
+  ctx2.fill();
+  ctx2.stroke();
+  ctx2.restore();
+
+  // Right Fab
+  ctx2.save();
+  ctx2.translate(14, -8);
+  ctx2.rotate(0.42);
+  ctx2.fillStyle = highlightFab ? '#9FE1CB' : C.abLight;
+  ctx2.strokeStyle = highlightFab ? '#0F6E56' : C.abDark;
+  ctx2.lineWidth = 1.2;
+  ctx2.beginPath();
+  ctx2.roundRect(-8, -30, 16, 30, 5);
+  ctx2.fill();
+  ctx2.stroke();
+  ctx2.restore();
+
+  // Payload dots (SN-38)
+  const payloadPos = [
+    [-6, 10], [6, 10], [-6, 22], [6, 22]
+  ];
+  payloadPos.forEach(([px, py]) => {
+    ctx2.beginPath();
+    ctx2.arc(px, py, 4, 0, Math.PI * 2);
+    ctx2.fillStyle = C.payload;
+    ctx2.fill();
+    ctx2.strokeStyle = '#993C1D';
+    ctx2.lineWidth = 0.8;
+    ctx2.stroke();
+  });
+
+  // Linker lines
+  ctx2.strokeStyle = C.linker;
+  ctx2.lineWidth = 1;
+  payloadPos.forEach(([px, py]) => {
+    ctx2.beginPath();
+    ctx2.moveTo(0, py - 3);
+    ctx2.lineTo(px, py - 4);
+    ctx2.stroke();
+  });
+
+  ctx2.restore();
+}
+
+// Animation state
+let frame = 0;
+let playing = false;
+let animId = null;
+const TOTAL_FRAMES = 420;
+
+const steps = [
+  { range: [0, 80], label: 'Sacituzumab Govitecan circulates toward the tumor cell.', info: 'The antibody (anti-Trop-2) carries a cytotoxic payload (SN-38) via a hydrolyzable linker. It binds specifically to Trop-2, a surface antigen overexpressed on many solid tumors.' },
+  { range: [80, 180], label: 'Fab arms recognize and dock to Trop-2 receptors.', info: 'The Fab (antigen-binding) regions of the antibody lock onto Trop-2 receptor headgroups on the tumor cell membrane. This is highly specific — healthy cells with low Trop-2 are largely spared.' },
+  { range: [180, 280], label: 'Antibody-drug conjugate fully bound. Internalization begins.', info: 'After binding, the cell internalizes the antibody-receptor complex via endocytosis. The low pH inside lysosomes triggers hydrolysis of the linker.' },
+  { range: [280, 380], label: 'SN-38 payload released inside the tumor cell.', info: 'SN-38 (an active topoisomerase I inhibitor) is released intracellularly. It blocks DNA replication, leading to tumor cell death. Bystander killing of nearby Trop-2-negative cells can also occur.' },
+  { range: [380, 420], label: 'Binding complete. Tumor cell targeted for destruction.', info: 'The ADC mechanism combines the specificity of antibody targeting with the potency of chemotherapy, reducing systemic toxicity compared to traditional chemo.' },
+];
+
+function getStep(f) {
+  for (let s of steps) if (f >= s.range[0] && f < s.range[1]) return s;
+  return steps[steps.length - 1];
+}
+
+function easeInOut(t) { return t < 0.5 ? 2*t*t : -1+(4-2*t)*t; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+// Main antibody path: starts far upper-right, curves toward receptor 2 (center)
+function getABPos(f) {
+  // Phase 1: approach (0-80)
+  if (f <= 80) {
+    const t = easeInOut(f / 80);
+    return {
+      x: lerp(600, 420, t),
+      y: lerp(40, 140, t),
+      angle: lerp(-0.3, 0.1, t),
+      alpha: lerp(0, 1, Math.min(1, f / 20)),
+      phase: 'approach'
+    };
+  }
+  // Phase 2: dock (80-180)
+  if (f <= 180) {
+    const t = easeInOut((f - 80) / 100);
+    const tr = receptors[2]; // center receptor
+    const tx = tr.x - 0, ty = tr.y - 44;
+    return {
+      x: lerp(420, tx, t),
+      y: lerp(140, ty, t),
+      angle: lerp(0.1, Math.PI, t),
+      alpha: 1,
+      phase: 'dock'
+    };
+  }
+  // Phase 3: bound (180-280)
+  if (f <= 280) {
+    const tr = receptors[2];
+    return { x: tr.x, y: tr.y - 44, angle: Math.PI, alpha: 1, phase: 'bound' };
+  }
+  // Phase 4: internalize (280-380) - fade out with cell
+  if (f <= 380) {
+    const t = (f - 280) / 100;
+    const tr = receptors[2];
+    return { x: tr.x, y: lerp(tr.y - 44, tr.y + 20, easeInOut(t)), angle: Math.PI, alpha: lerp(1, 0, t), phase: 'internalize' };
+  }
+  return { x: 0, y: 0, alpha: 0, angle: 0, phase: 'done' };
+}
+
+// Payload particles released
+let particles = [];
+function spawnParticles(cx, cy) {
+  for (let i = 0; i < 8; i++) {
+    const a = (Math.random() * Math.PI) - Math.PI;
+    const spd = 0.8 + Math.random() * 1.4;
+    particles.push({ x: cx, y: cy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, life: 1 });
+  }
+}
+let particlesSpawned = false;
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Draw receptors
+  receptors.forEach((r, i) => {
+    const bound = frame >= 180 && i === 2;
+    drawReceptor(ctx, r, bound, frame);
+  });
+
+  // Draw antibody
+  const pos = getABPos(frame);
+  if (pos.alpha > 0.01) {
+    const hl = pos.phase === 'dock' && frame > 130;
+    drawAntibody(ctx, pos.x, pos.y, pos.angle, pos.alpha, hl);
+  }
+
+  // Payload release particles
+  if (frame >= 280 && frame < 380) {
+    if (!particlesSpawned && frame >= 285) {
+      spawnParticles(receptors[2].x, receptors[2].y - 10);
+      particlesSpawned = true;
+    }
+    particles.forEach(p => {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= 0.006;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life) * 0.9;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4 + (1 - p.life) * 4, 0, Math.PI * 2);
+      ctx.fillStyle = C.payload;
+      ctx.fill();
+      ctx.restore();
+    });
+    particles = particles.filter(p => p.life > 0);
+
+    // "SN-38" label
+    const t2 = (frame - 280) / 100;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, t2 * 3);
+    ctx.font = '500 13px sans-serif';
+    ctx.fillStyle = C.payload;
+    ctx.fillText('SN-38 payload released →', receptors[2].x - 20, receptors[2].y - 30);
+    ctx.restore();
+  }
+
+  // Fab arm label on dock
+  if (frame > 120 && frame < 200) {
+    const t3 = clamp((frame - 120) / 40, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = t3;
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#0F6E56';
+    ctx.fillText('Fab arm (anti-Trop-2)', pos.x + 30, pos.y - 28);
+    ctx.restore();
+  }
+
+  // Progress
+  document.getElementById('progress-fill').style.width = (frame / TOTAL_FRAMES * 100) + '%';
+
+  // Step info
+  const s = getStep(frame);
+  document.getElementById('step-label').textContent = s.label.split('.')[0];
+  document.getElementById('info-box').innerHTML = '<strong>' + s.label + '</strong> ' + s.info;
+}
+
+function tick() {
+  if (!playing) return;
+  frame++;
+  if (frame > TOTAL_FRAMES) { playing = false; document.getElementById('play-btn').textContent = '▶ Play again'; return; }
+  render();
+  animId = requestAnimationFrame(tick);
+}
+
+function togglePlay() {
+  if (frame >= TOTAL_FRAMES) resetAnim();
+  playing = !playing;
+  document.getElementById('play-btn').textContent = playing ? '⏸ Pause' : '▶ Resume';
+  if (playing) tick();
+}
+
+function resetAnim() {
+  playing = false;
+  frame = 0;
+  particles = [];
+  particlesSpawned = false;
+  document.getElementById('play-btn').textContent = '▶ Play animation';
+  document.getElementById('progress-fill').style.width = '0%';
+  document.getElementById('step-label').textContent = 'Ready';
+  document.getElementById('info-box').innerHTML = 'Press <strong>Play</strong> to watch Sacituzumab Govitecan approach and bind to Trop-2 receptors on the tumor cell surface.';
+  ctx.clearRect(0, 0, W, H);
+  receptors.forEach(r => drawReceptor(ctx, r, false, 0));
+  if (animId) cancelAnimationFrame(animId);
+}
+
+drawBackground();
+receptors.forEach(r => drawReceptor(ctx, r, false, 0));
+</script>
